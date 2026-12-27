@@ -8,11 +8,10 @@
   html, body { margin: 0; padding: 0; background: #000; color: #fff; font-family: monospace; overflow: hidden; touch-action: none; }
   #container { position: fixed; inset: 0; }
   #overlay { position: fixed; inset: 0; pointer-events: none; }
-  #wad-launcher { position: fixed; inset: 0; z-index: 10; display: flex; flex-direction: column; align-items: center; justify-content: safe center; gap: 16px; padding: 24px; overflow: auto; background: #000; text-align: center; }
-  #wad-launcher[hidden] { display: none; }
-  #wad-launcher input, #wad-launcher button { font: inherit; color: #fff; max-width: 100%; }
-  #wad-launcher button { padding: 10px 18px; background: #222; border: 1px solid #aaa; cursor: pointer; }
-  #wad-status { color: #ff6b6b; min-height: 1.2em; margin: 0; }
+  #launcher { position: fixed; inset: 0; z-index: 10; display: flex; flex-direction: column; align-items: center; justify-content: safe center; gap: 16px; padding: 24px; overflow: auto; background: #111; text-align: center; }
+  #launcher input, #launcher button { font: inherit; color: #fff; max-width: 100%; }
+  #launcher button { padding: 10px 18px; background: #222; border: 1px solid #aaa; cursor: pointer; }
+  #status { color: #ff6b6b; min-height: 1.2em; margin: 0; }
 </style>
 <script type="importmap">
 {
@@ -26,13 +25,74 @@
 <body>
 <div id="container"></div>
 <canvas id="overlay"></canvas>
-<main id="wad-launcher" hidden>
+
+<main id="launcher">
   <h1>Three.js Doom</h1>
   <label for="wad-file">Play your own DOOM.WAD or DOOM2.WAD (it stays on this device)</label>
   <input type="file" id="wad-file" accept=".wad">
-  <button type="button" id="wad-default">Play shareware DOOM</button>
-  <p id="wad-status" role="status"></p>
+  <button type="button" id="shareware">Play shareware DOOM</button>
+  <p id="status" role="status"></p>
 </main>
-<script type="module" src="./src/i_main.js"></script>
+
+<script>
+(() => {
+  const launcher = document.getElementById('launcher');
+  const input = document.getElementById('wad-file');
+  const button = document.getElementById('shareware');
+  const status = document.getElementById('status');
+  const originalFetch = window.fetch.bind(window);
+  // The game probes these names before doom1.wad.
+  const earlierNames = ['doom2f.wad', 'doom2.wad', 'plutonia.wad', 'tnt.wad', 'doomu.wad', 'doom.wad'];
+  let picked = null;
+  let started = false;
+
+  window.fetch = (resource, options) => {
+    if (picked !== null) {
+      const url = typeof resource === 'string' ? resource : (resource.url || String(resource));
+      const name = url.split(/[?#]/)[0].split('/').pop().toLowerCase();
+      if (name === 'doom1.wad') return Promise.resolve(new Response(picked));
+      // Stop a hosted full WAD from taking priority over the picked file.
+      if (earlierNames.includes(name)) return Promise.resolve(new Response(null, { status: 404 }));
+    }
+    return originalFetch(resource, options);
+  };
+
+  async function start() {
+    started = true;
+    input.disabled = button.disabled = true;
+    status.textContent = 'Loading…';
+    try {
+      await import('./src/i_main.js');
+      launcher.remove();
+    } catch (error) {
+      status.textContent = 'Could not load the game (' + error.message + '). Reload to try again.';
+    }
+  }
+
+  input.addEventListener('change', async () => {
+    const file = input.files[0];
+    if (!file || started) return;
+    try {
+      const buffer = await file.arrayBuffer();
+      if (started) return;
+      const magic = String.fromCharCode(...new Uint8Array(buffer.slice(0, 4)));
+      if (magic !== 'IWAD') {
+        status.textContent = file.name + ' is not a full game WAD (IWAD).';
+        input.value = '';
+        return;
+      }
+      picked = buffer;
+      start();
+    } catch (error) {
+      status.textContent = 'Could not read ' + file.name + '.';
+      input.value = '';
+    }
+  });
+
+  button.addEventListener('click', () => {
+    if (!started) start();
+  });
+})();
+</script>
 </body>
 </html>
