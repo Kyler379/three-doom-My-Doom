@@ -1,57 +1,38 @@
-// Pre-launch IWAD chooser. The selected file is read into memory with
-// File.arrayBuffer(); nothing is uploaded or stored.
-
-import { D_GuessGameModeFromWad } from './d_iwad.js';
-import { GameMode_t } from './doomdef.js';
-
-// Resolves to { name, buffer } for a picked IWAD, or null to use the normal
-// server-side search (the bundled doom1.wad).
-export function I_ChooseIwad(documentObject = globalThis.document) {
-  const panel = documentObject.getElementById('wad-launcher');
-  if (panel === null) return Promise.resolve(null);
-
-  const input = documentObject.getElementById('wad-file');
-  const play = documentObject.getElementById('wad-default');
-  const status = documentObject.getElementById('wad-status');
-
-  return new Promise((resolve) => {
-    let done = false;
-    const finish = (iwad) => {
-      done = true;
-      panel.remove();
-      resolve(iwad);
-    };
-
-    input.addEventListener('change', async () => {
-      const file = input.files?.[0];
-      if (file === undefined) return;
-      status.textContent = `Reading ${file.name}…`;
-      let problem = null;
-      try {
-        if (!/\.wad$/i.test(file.name)) {
-          problem = 'is not a .wad file';
-        } else {
-          const buffer = await file.arrayBuffer();
-          if (done) return; // the shareware button won the race
-          const magic = String.fromCharCode(...new Uint8Array(buffer, 0, Math.min(4, buffer.byteLength)));
-          if (magic !== 'IWAD') {
-            problem = 'is not a full game WAD (IWAD). Add-on PWADs can’t run on their own';
-          } else if (D_GuessGameModeFromWad(buffer) === GameMode_t.indetermined) {
-            problem = 'is damaged or has no Doom maps';
-          } else {
-            finish({ name: file.name, buffer });
-            return;
-          }
-        }
-      } catch (error) {
-        problem = `could not be read (${error?.message ?? error})`;
-      }
-      status.textContent = `${file.name} ${problem}.`;
-      input.value = ''; // allow choosing the same file again
-    });
-
-    play.addEventListener('click', () => finish(null));
-    panel.hidden = false;
-    play.focus();
-  });
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Three.js Doom</title>
+<style>
+  html, body { margin: 0; padding: 0; background: #000; color: #fff; font-family: monospace; overflow: hidden; touch-action: none; }
+  #container { position: fixed; inset: 0; }
+  #overlay { position: fixed; inset: 0; pointer-events: none; }
+  #wad-launcher { position: fixed; inset: 0; z-index: 10; display: flex; flex-direction: column; align-items: center; justify-content: safe center; gap: 16px; padding: 24px; overflow: auto; background: #000; text-align: center; }
+  #wad-launcher[hidden] { display: none; }
+  #wad-launcher input, #wad-launcher button { font: inherit; color: #fff; max-width: 100%; }
+  #wad-launcher button { padding: 10px 18px; background: #222; border: 1px solid #aaa; cursor: pointer; }
+  #wad-status { color: #ff6b6b; min-height: 1.2em; margin: 0; }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.184.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.184.0/examples/jsm/"
+  }
 }
+</script>
+</head>
+<body>
+<div id="container"></div>
+<canvas id="overlay"></canvas>
+<main id="wad-launcher" hidden>
+  <h1>Three.js Doom</h1>
+  <label for="wad-file">Play your own DOOM.WAD or DOOM2.WAD (it stays on this device)</label>
+  <input type="file" id="wad-file" accept=".wad">
+  <button type="button" id="wad-default">Play shareware DOOM</button>
+  <p id="wad-status" role="status"></p>
+</main>
+<script type="module" src="./src/i_main.js"></script>
+</body>
+</html>
