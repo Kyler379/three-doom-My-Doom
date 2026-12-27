@@ -323,6 +323,8 @@ function shutdownListeners() {
   dclickstate2 = 0;
   dclicktime2 = 0;
   sendpause = false;
+  padPrevHeld = false;
+  padNextHeld = false;
 }
 
 // Called when a level starts — captures the mouse for look-around. Falls back
@@ -341,6 +343,11 @@ const PAD_FORWARD_MAX = 50;
 const PAD_SIDE_MAX = 40;
 const PAD_TURN_MAX = 1280;
 const PAD_BUTTON_A = 0;   // A / Cross
+const PAD_BUTTON_LB = 4;  // LB / L1
+const PAD_BUTTON_RB = 5;  // RB / R1
+// Bumper state from the previous tic, for press-edge detection.
+let padPrevHeld = false;
+let padNextHeld = false;
 const PAD_BUTTON_RT = 7;  // RT / R2
 
 // Radial deadzone, rescaled so movement starts from zero at its edge.
@@ -360,16 +367,66 @@ function findGamepad() {
   return null;
 }
 
+// Cycle orders, as weapontype_t values. RB visits chainsaw, fist, pistol, super
+// shotgun, shotgun, chaingun, rocket launcher, plasma rifle, BFG. LB goes the
+// other way, but keeps chainsaw before fist and super shotgun before shotgun:
+// P_PlayerThink can only reach the second of each pair from the first.
+const PAD_NEXT_ORDER = [7, 0, 1, 8, 2, 3, 4, 5, 6];
+const PAD_PREV_ORDER = [6, 5, 4, 3, 8, 2, 1, 7, 0];
+
+// The weapon P_PlayerThink would select for a BT_CHANGE slot.
+function resolveWeaponSlot(player, slot) {
+  if (slot === 0 && player.weaponowned[7] &&
+      !(player.readyweapon === 7 && player.powers[1] !== 0)) {
+    return 7; // chainsaw takes the fist's slot unless berserk
+  }
+  if (slot === 2 && doomstat.gamemode === 2 /*commercial*/ &&
+      player.weaponowned[8] && player.readyweapon !== 8) {
+    return 8; // super shotgun
+  }
+  return slot;
+}
+
+// Returns the BT_CHANGE slot for the previous (-1) or next (+1) usable weapon,
+// or null if there is nothing to switch to.
+function cycleWeaponSlot(player, direction) {
+  // Count from the weapon being raised, so quick taps keep advancing.
+  const current = player.pendingweapon === 10 /*wp_nochange*/
+    ? player.readyweapon
+    : player.pendingweapon;
+  const order = direction > 0 ? PAD_NEXT_ORDER : PAD_PREV_ORDER;
+  const start = order.indexOf(current);
+  if (start < 0) return null;
+  for (let step = 1; step < order.length; step++) {
+    const weapon = order[(start + step) % order.length];
+    if (!player.weaponowned[weapon]) continue;
+    // The shareware game refuses plasma and BFG, even when cheated in.
+    if (doomstat.gamemode === 0 /*shareware*/ && (weapon === 5 || weapon === 6)) continue;
+    const slot = weapon === 8 ? 2 : weapon;
+    if (resolveWeaponSlot(player, slot) === weapon) return slot;
+  }
+  return null;
+}
+
 // Returns this tic's gamepad contribution, or neutral input when there is no
 // pad, the page is unfocused, or the menu / attract demo owns input.
 function pollGamepad() {
-  const input = { forward: 0, side: 0, turn: 0, attack: false, use: false };
+  const input = { forward: 0, side: 0, turn: 0, attack: false, use: false, cycle: 0 };
+  const pad = findGamepad();
+  // Track the bumpers even while input is ignored, so one held through a menu
+  // does not count as a new press when the menu closes.
+  const prevHeld = pad?.buttons[PAD_BUTTON_LB]?.pressed === true;
+  const nextHeld = pad?.buttons[PAD_BUTTON_RB]?.pressed === true;
+  const prevTapped = prevHeld && !padPrevHeld;
+  const nextTapped = nextHeld && !padNextHeld;
+  padPrevHeld = prevHeld;
+  padNextHeld = nextHeld;
   if (doomstat.menuactive === true || demoInputIsIntercepted() === true ||
       globalThis.document?.hasFocus?.() === false) {
     return input;
   }
-  const pad = findGamepad();
   if (pad === null) return input;
+  input.cycle = Number(nextTapped) - Number(prevTapped);
 
   const left = readStick(pad.axes[0], pad.axes[1]);
   const right = readStick(pad.axes[2], pad.axes[3]);
@@ -463,6 +520,16 @@ export const D_KeyboardInput = {
       if (!keys.has(`Digit${slot}`)) continue;
       cmd.buttons |= BT_CHANGE | ((slot - 1) << BT_WEAPONSHIFT);
       break;
+    }
+
+    // Gamepad bumpers. Number keys win if both are used on the same tic. Only
+    // in a level: elsewhere any button can skip a screen.
+    if (pad.cycle !== 0 && (cmd.buttons & BT_CHANGE) === 0 &&
+        doomstat.gamestate === 0 /*GS_LEVEL*/) {
+      // `player` only holds the command, so read the inventory from doomstat.
+      const owner = doomstat.players[doomstat.consoleplayer];
+      const slot = owner ? cycleWeaponSlot(owner, pad.cycle) : null;
+      if (slot !== null) cmd.buttons |= BT_CHANGE | (slot << BT_WEAPONSHIFT);
     }
 
     // g_game.c:354 — double-clicking the forward mouse button within 20 tics
