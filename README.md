@@ -4,11 +4,11 @@ A port of Doom to Three.js.
 
 ### Play
 
-https://mrdoob.github.io/three-doom/
+https://kyler379.github.io/three-doom-My-Doom/
 
 ### Dev Log
 
-https://x.com/mrdoob/status/2059803097367732614
+
 
 ### Assets
 
