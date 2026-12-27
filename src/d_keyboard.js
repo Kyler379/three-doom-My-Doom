@@ -367,12 +367,10 @@ function findGamepad() {
   return null;
 }
 
-// Cycle orders, as weapontype_t values. RB visits chainsaw, fist, pistol, super
-// shotgun, shotgun, chaingun, rocket launcher, plasma rifle, BFG. LB goes the
-// other way, but keeps chainsaw before fist and super shotgun before shotgun:
-// P_PlayerThink can only reach the second of each pair from the first.
-const PAD_NEXT_ORDER = [7, 0, 1, 8, 2, 3, 4, 5, 6];
-const PAD_PREV_ORDER = [6, 5, 4, 3, 8, 2, 1, 7, 0];
+// Cycle order, as weapontype_t values: chainsaw, fist, pistol, shotgun, super
+// shotgun, chaingun, rocket launcher, plasma rifle, BFG. RB goes forward
+// through it and LB backward. The chainsaw shares the fist's slot.
+const PAD_WEAPON_ORDER = [7, 0, 1, 2, 8, 3, 4, 5, 6];
 
 // The weapon P_PlayerThink would select for a BT_CHANGE slot.
 function resolveWeaponSlot(player, slot) {
@@ -387,23 +385,35 @@ function resolveWeaponSlot(player, slot) {
   return slot;
 }
 
-// Returns the BT_CHANGE slot for the previous (-1) or next (+1) usable weapon,
-// or null if there is nothing to switch to.
-function cycleWeaponSlot(player, direction) {
+// A BT_CHANGE command can't ask for the shotgun or a berserk fist when the game
+// would redirect it, so those two are set on the player directly. Not while
+// recording a demo or in a netgame, where every change must be in the ticcmd.
+function canSetWeaponDirectly(player, weapon) {
+  if (doomstat.demorecording || doomstat.netgame || doomstat.paused ||
+      player.playerstate !== 0 /*PST_LIVE*/) {
+    return false;
+  }
+  return weapon === 2 || (weapon === 0 && player.powers[1] !== 0 /*berserk*/);
+}
+
+// Returns the previous (-1) or next (+1) usable weapon as { weapon, slot,
+// direct }, or null if there is nothing to switch to.
+function cycleWeapon(player, direction) {
   // Count from the weapon being raised, so quick taps keep advancing.
   const current = player.pendingweapon === 10 /*wp_nochange*/
     ? player.readyweapon
     : player.pendingweapon;
-  const order = direction > 0 ? PAD_NEXT_ORDER : PAD_PREV_ORDER;
-  const start = order.indexOf(current);
+  const start = PAD_WEAPON_ORDER.indexOf(current);
   if (start < 0) return null;
-  for (let step = 1; step < order.length; step++) {
-    const weapon = order[(start + step) % order.length];
+  const count = PAD_WEAPON_ORDER.length;
+  for (let step = 1; step < count; step++) {
+    const weapon = PAD_WEAPON_ORDER[(start + direction * step + count) % count];
     if (!player.weaponowned[weapon]) continue;
     // The shareware game refuses plasma and BFG, even when cheated in.
     if (doomstat.gamemode === 0 /*shareware*/ && (weapon === 5 || weapon === 6)) continue;
     const slot = weapon === 8 ? 2 : weapon;
-    if (resolveWeaponSlot(player, slot) === weapon) return slot;
+    if (resolveWeaponSlot(player, slot) === weapon) return { weapon, slot, direct: false };
+    if (canSetWeaponDirectly(player, weapon)) return { weapon, slot, direct: true };
   }
   return null;
 }
@@ -528,8 +538,12 @@ export const D_KeyboardInput = {
         doomstat.gamestate === 0 /*GS_LEVEL*/) {
       // `player` only holds the command, so read the inventory from doomstat.
       const owner = doomstat.players[doomstat.consoleplayer];
-      const slot = owner ? cycleWeaponSlot(owner, pad.cycle) : null;
-      if (slot !== null) cmd.buttons |= BT_CHANGE | (slot << BT_WEAPONSHIFT);
+      const next = owner ? cycleWeapon(owner, pad.cycle) : null;
+      if (next !== null && next.direct) {
+        if (next.weapon !== owner.readyweapon) owner.pendingweapon = next.weapon;
+      } else if (next !== null) {
+        cmd.buttons |= BT_CHANGE | (next.slot << BT_WEAPONSHIFT);
+      }
     }
 
     // g_game.c:354 — double-clicking the forward mouse button within 20 tics
