@@ -1,5 +1,5 @@
-// Browser-only: build player_t.cmd (ticcmd_t) from keyboard + mouse state
-// each tic. Mirrors G_BuildTiccmd in g_game.c.
+// Browser-only: build player_t.cmd (ticcmd_t) from keyboard, mouse and
+// gamepad state each tic. Mirrors G_BuildTiccmd in g_game.c.
 //
 // We expose a `buildCmd(player)` function called from D_DoomLoop's tic step,
 // so cmd is written exactly once per tic (in sync with P_PlayerThink).
@@ -331,6 +331,63 @@ export function D_AcquirePointerLock() {
   try { renderer?.domElement.requestPointerLock?.(); } catch { /* ignore */ }
 }
 
+// Web Gamepad API. There are no per-button events, so buildCmd polls once per
+// tic. Indices follow the W3C "standard" mapping; other layouts are ignored
+// because their trigger and stick axis numbers vary by device.
+const PAD_STICK_DEADZONE = 0.18;
+const PAD_TRIGGER_THRESHOLD = 0.3;
+// Full stick deflection matches the keyboard's run speeds and fast turn.
+const PAD_FORWARD_MAX = 50;
+const PAD_SIDE_MAX = 40;
+const PAD_TURN_MAX = 1280;
+const PAD_BUTTON_A = 0;   // A / Cross
+const PAD_BUTTON_RT = 7;  // RT / R2
+
+// Radial deadzone, rescaled so movement starts from zero at its edge.
+function readStick(x = 0, y = 0) {
+  const length = Math.hypot(x, y);
+  if (!(length > PAD_STICK_DEADZONE)) return { x: 0, y: 0 };
+  const scale = Math.min(1, (length - PAD_STICK_DEADZONE) / (1 - PAD_STICK_DEADZONE)) / length;
+  return { x: x * scale, y: y * scale };
+}
+
+function findGamepad() {
+  try {
+    for (const pad of globalThis.navigator?.getGamepads?.() ?? []) {
+      if (pad && pad.connected && pad.mapping === 'standard') return pad;
+    }
+  } catch { /* blocked by permissions policy */ }
+  return null;
+}
+
+// Returns this tic's gamepad contribution, or neutral input when there is no
+// pad, the page is unfocused, or the menu / attract demo owns input.
+function pollGamepad() {
+  const input = { forward: 0, side: 0, turn: 0, attack: false, use: false };
+  if (doomstat.menuactive === true || demoInputIsIntercepted() === true ||
+      globalThis.document?.hasFocus?.() === false) {
+    return input;
+  }
+  const pad = findGamepad();
+  if (pad === null) return input;
+
+  const left = readStick(pad.axes[0], pad.axes[1]);
+  const right = readStick(pad.axes[2], pad.axes[3]);
+  input.forward = Math.round(-left.y * PAD_FORWARD_MAX); // stick up is negative
+  input.side = Math.round(left.x * PAD_SIDE_MAX);
+  // Squared response for fine aim. Positive angleturn turns left.
+  input.turn = Math.round(-right.x * Math.abs(right.x) * PAD_TURN_MAX);
+
+  const trigger = pad.buttons[PAD_BUTTON_RT];
+  input.attack = trigger !== undefined && trigger.value > PAD_TRIGGER_THRESHOLD;
+  input.use = pad.buttons[PAD_BUTTON_A]?.pressed === true;
+  return input;
+}
+
+function clampAxis(value, max) {
+  return Math.max(-max, Math.min(max, value));
+}
+
 export const D_KeyboardInput = {
   init(_player) { installListeners(); },
   installEarly() { installListeners(); },
@@ -383,9 +440,17 @@ export const D_KeyboardInput = {
     cmd.angleturn = movement.angleturn;
     mouseDX = mouseDY = 0;
 
+    // Gamepad sticks add to keyboard/mouse, within vanilla's movement limit.
+    const pad = pollGamepad();
+    cmd.forwardmove = clampAxis(cmd.forwardmove + pad.forward, PAD_FORWARD_MAX);
+    cmd.sidemove = clampAxis(cmd.sidemove + pad.side, PAD_FORWARD_MAX);
+    // angleturn is a signed short, so narrow the sum the same way.
+    cmd.angleturn = ((cmd.angleturn + pad.turn) << 16) >> 16;
+
     // Buttons.
-    const attack = (mouseButtons & 1) !== 0 || keys.has('ControlLeft') || keys.has('ControlRight');
-    const use    = keys.has('Space');
+    const attack = (mouseButtons & 1) !== 0 || keys.has('ControlLeft') || keys.has('ControlRight') ||
+      pad.attack;
+    const use    = keys.has('Space') || pad.use;
     if (attack === true) cmd.buttons |= 1; // BT_ATTACK
     if (use === true) {
       cmd.buttons |= 2; // BT_USE
