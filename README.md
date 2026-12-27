@@ -1,6 +1,6 @@
 # three-doom
 
-A port of Doom to Three.js.
+A port of Doom to Three.js. that works with controller and has a WAD thingy to play other doom games with if you have the files
 
 ### Play
 
