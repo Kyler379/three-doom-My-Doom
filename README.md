@@ -6,8 +6,8 @@ A port of Doom to Three.js. that works with controller and has a WAD thingy to p
 
 https://kyler379.github.io/three-doom-My-Doom/
 
-### Dev Log
-
+### Sumary
+controls are self explanitory. have fun
 
 
 ### Assets
