@@ -6,7 +6,16 @@
 
 import { renderer, I_RegisterGraphicsShutdownHook, I_TranslateKey } from './i_video.js';
 import { BT_CHANGE, BT_SPECIAL, BTS_PAUSE, BT_WEAPONSHIFT, evtype_t } from './d_event.js';
-import { KEY_EQUALS } from './doomdef.js';
+import {
+  KEY_BACKSPACE,
+  KEY_DOWNARROW,
+  KEY_ENTER,
+  KEY_EQUALS,
+  KEY_ESCAPE,
+  KEY_LEFTARROW,
+  KEY_RIGHTARROW,
+  KEY_UPARROW,
+} from './doomdef.js';
 import { AM_ResetControls, AM_Responder } from './am_map.js';
 import { cht_HandleKey } from './m_cheat.js';
 import { G_NextDisplayPlayer, G_ShouldCycleDisplayPlayer } from './g_spy_logic.js';
@@ -325,6 +334,9 @@ function shutdownListeners() {
   sendpause = false;
   padPrevHeld = false;
   padNextHeld = false;
+  padMenuHeld.clear();
+  padDirectionTics.fill(0);
+  padUseBlocked = false;
 }
 
 // Called when a level starts — captures the mouse for look-around. Falls back
@@ -349,6 +361,25 @@ const PAD_BUTTON_RB = 5;  // RB / R1
 let padPrevHeld = false;
 let padNextHeld = false;
 const PAD_BUTTON_RT = 7;  // RT / R2
+
+// Menu buttons, by standard-mapping position. On a Switch controller 1 is the
+// button labelled A, 0 is B and 2 is Y. Swap these lists to taste.
+const PAD_MENU_CONFIRM = [1];
+const PAD_MENU_BACK = [0, 2];
+const PAD_MENU_TOGGLE = [8, 9]; // - / Select and + / Start
+// D-pad button, stick axis, stick sign, Doom key.
+const PAD_MENU_DIRECTIONS = [
+  { button: 12, axis: 1, sign: -1, key: KEY_UPARROW },
+  { button: 13, axis: 1, sign: 1, key: KEY_DOWNARROW },
+  { button: 14, axis: 0, sign: -1, key: KEY_LEFTARROW },
+  { button: 15, axis: 0, sign: 1, key: KEY_RIGHTARROW },
+];
+const PAD_MENU_STICK_THRESHOLD = 0.5;
+const PAD_REPEAT_DELAY = 12; // tics (35 per second) before a held direction repeats
+const PAD_REPEAT_RATE = 5;   // tics between repeats
+const padMenuHeld = new Set();          // buttons held on the previous tic
+const padDirectionTics = [0, 0, 0, 0];  // -1 means: wait for release
+let padUseBlocked = false;              // A held over from a menu or title screen
 
 // Radial deadzone, rescaled so movement starts from zero at its edge.
 function readStick(x = 0, y = 0) {
@@ -418,6 +449,78 @@ function cycleWeapon(player, direction) {
   return null;
 }
 
+function sendMenuKey(key) {
+  return _mMenu.M_Responder({ type: evtype_t.ev_keydown, data1: key, data2: 0, data3: 0 }) === true;
+}
+
+// Turns gamepad presses into menu key events. Runs every tic, on every screen.
+function pollGamepadMenu() {
+  const pad = findGamepad();
+  const menuOpen = doomstat.menuactive === true;
+  const held = (index) => pad?.buttons[index]?.pressed === true;
+
+  // Edge state is tracked for all buttons even when nothing is done with them,
+  // so a button already held when the menu opens is not a new press.
+  const tapped = (indices) => {
+    let result = false;
+    for (const index of indices) {
+      if (!held(index)) {
+        padMenuHeld.delete(index);
+      } else if (!padMenuHeld.has(index)) {
+        padMenuHeld.add(index);
+        result = true;
+      }
+    }
+    return result;
+  };
+  const toggle = tapped(PAD_MENU_TOGGLE);
+  const confirm = tapped(PAD_MENU_CONFIRM);
+  const back = tapped(PAD_MENU_BACK);
+
+  // Don't let the A press that was made on a menu also open a door.
+  if (!held(PAD_BUTTON_A)) padUseBlocked = false;
+  else if (menuOpen || demoInputIsIntercepted()) padUseBlocked = true;
+
+  // One stick direction at a time, so a sloppy diagonal doesn't send two keys.
+  const x = pad?.axes[0] ?? 0;
+  const y = pad?.axes[1] ?? 0;
+  const dominantAxis = Math.abs(x) > Math.abs(y) ? 0 : 1;
+  let direction = null;
+  PAD_MENU_DIRECTIONS.forEach((entry, i) => {
+    const stick = entry.axis === dominantAxis &&
+      (entry.axis === 0 ? x : y) * entry.sign > PAD_MENU_STICK_THRESHOLD;
+    if (!held(entry.button) && !stick) {
+      padDirectionTics[i] = 0;
+    } else if (!menuOpen) {
+      padDirectionTics[i] = -1;
+    } else if (padDirectionTics[i] >= 0) {
+      const tics = padDirectionTics[i]++;
+      if (tics === 0 ||
+          (tics >= PAD_REPEAT_DELAY && (tics - PAD_REPEAT_DELAY) % PAD_REPEAT_RATE === 0)) {
+        direction = entry.key;
+      }
+    }
+  });
+
+  if (_mMenu === null || globalThis.document?.hasFocus?.() === false) return;
+
+  if (toggle) {
+    // On the title screen and during demos, open the panel directly.
+    if (!menuOpen && demoInputIsIntercepted()) _mMenu.M_StartControlPanel();
+    else sendMenuKey(KEY_ESCAPE);
+  } else if (!menuOpen) {
+    return;
+  } else if (confirm) {
+    // Yes/no prompts ignore Enter and need a 'y'.
+    if (!sendMenuKey(KEY_ENTER)) sendMenuKey('y'.charCodeAt(0));
+  } else if (back) {
+    // Prompts ignore Backspace; Escape answers them with "no".
+    if (!sendMenuKey(KEY_BACKSPACE)) sendMenuKey(KEY_ESCAPE);
+  } else if (direction !== null) {
+    sendMenuKey(direction);
+  }
+}
+
 // Returns this tic's gamepad contribution, or neutral input when there is no
 // pad, the page is unfocused, or the menu / attract demo owns input.
 function pollGamepad() {
@@ -447,7 +550,7 @@ function pollGamepad() {
 
   const trigger = pad.buttons[PAD_BUTTON_RT];
   input.attack = trigger !== undefined && trigger.value > PAD_TRIGGER_THRESHOLD;
-  input.use = pad.buttons[PAD_BUTTON_A]?.pressed === true;
+  input.use = pad.buttons[PAD_BUTTON_A]?.pressed === true && !padUseBlocked;
   return input;
 }
 
@@ -506,6 +609,9 @@ export const D_KeyboardInput = {
     cmd.sidemove = movement.sidemove;
     cmd.angleturn = movement.angleturn;
     mouseDX = mouseDY = 0;
+
+    // Menu input first: if it opens the menu, gameplay input below is ignored.
+    pollGamepadMenu();
 
     // Gamepad sticks add to keyboard/mouse, within vanilla's movement limit.
     const pad = pollGamepad();
